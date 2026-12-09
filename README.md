@@ -165,6 +165,20 @@ Build outputs:
 - Ensure "Animated Album Art" is enabled in settings
 - The feature queries [artwork.boidu.dev](https://github.com/boidushya/artwork.boidu.dev) for availability
 
+### Animated album art not playing on Linux
+
+Apple Music animated covers are HEVC video. Browsers on Linux often can't play HEVC until you install the hardware video decoding package for your GPU. If you download a cover and it plays in VLC but not in your browser, this is probably why.
+
+On Fedora, with RPM Fusion Free and Nonfree enabled:
+
+- AMD: `mesa-va-drivers-freeworld`
+- Intel: `intel-media-driver`
+- NVIDIA: `libva-nvidia-driver`
+
+Older guides tell AMD users to run `sudo dnf swap mesa-va-drivers mesa-va-drivers-freeworld`. On Fedora 44 and later, or if another package depends on the default Mesa package and the swap conflicts, run `sudo dnf install mesa-va-drivers-freeworld` instead.
+
+Thanks to yk38 from our [Discord](https://discord.gg/UsHE3d5fWF) for the report.
+
 ## Tech Stack
 
 - [Plasmo](https://www.plasmo.com/) - Browser extension framework
