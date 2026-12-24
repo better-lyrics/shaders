@@ -14,8 +14,9 @@ import { logger } from "@/shared/utils/logger";
 import { pageFetch } from "@/shared/utils/pageFetch";
 import { videoMotion } from "@/shared/utils/videoSettings";
 import Kawarp, { type KawarpVideoOptions } from "@kawarp/core";
+import { createVideoSamples } from "./videoSamples";
 import { isAdPlaying } from "./adState";
-import { brightnessForHighlight, measureArtworkHighlight, measureHighlightLuminance } from "./artworkBrightness";
+import { brightnessForHighlight, measureArtworkHighlight } from "./artworkBrightness";
 import { exceedsMaxTextureSize, isTextureSizeCappedByResistFingerprinting } from "./textureLimit";
 
 interface KawarpState {
@@ -44,8 +45,7 @@ interface KawarpState {
   videoSource: HTMLVideoElement | null;
   videoUnavailableSince: number | null;
   failedVideoSrc: string | null;
-  brightnessSampledAt: number;
-  brightnessSampledTime: number;
+  samples: ReturnType<typeof createVideoSamples> | null;
   stopWatchingOutput: (() => void) | null;
 }
 
@@ -75,8 +75,7 @@ const createEmptyState = (): KawarpState => ({
   videoSource: null,
   videoUnavailableSince: null,
   failedVideoSrc: null,
-  brightnessSampledAt: 0,
-  brightnessSampledTime: -1,
+  samples: null,
   stopWatchingOutput: null,
 });
 
@@ -90,9 +89,7 @@ const SPEED_THRESHOLD = 0.001;
 
 export const PIP_LOCATION = "pip";
 
-// Matches the cosine blend @kawarp/core uses for image crossfades.
-const KAWARP_CROSSFADE_EASING = "cubic-bezier(0.37, 0, 0.63, 1)";
-const SETTING_CHANGE_FILTER_TRANSITION_MS = 150;
+const SETTING_CHANGE_TRANSITION_MS = 150;
 const VIDEO_WATCH_INTERVAL_MS = 100;
 // Buffering and source swaps briefly report no video; keep the last frame instead of flashing artwork.
 const VIDEO_UNAVAILABLE_GRACE_MS = 1500;
@@ -181,7 +178,7 @@ const applyArtworkBrightness = (state: KawarpState, transitionMs?: number): void
   const settings = state.lastSettings;
   const video = isVideoMode(state);
   const autoDimStrength = video ? settings.videoDimStrength : settings.autoDimStrength;
-  const filterTransitionMs = video
+  const transitionDuration = video
     ? settings.videoBrightnessTransition
     : transitionMs ?? settings.kawarpTransitionDuration;
   const brightness =
@@ -189,8 +186,7 @@ const applyArtworkBrightness = (state: KawarpState, transitionMs?: number): void
       ? brightnessForHighlight(state.highlightLuminance, autoDimStrength)
       : 1;
   const isHidden = state.container.style.opacity === "0";
-  state.container.style.transition = `opacity 0.5s ease-out, filter ${isHidden ? 0 : filterTransitionMs}ms ${KAWARP_CROSSFADE_EASING}`;
-  state.container.style.filter = brightness < 1 ? `brightness(${brightness})` : "";
+  state.instance?.setBrightness(brightness, isHidden || state.isPaused ? 0 : transitionDuration);
 };
 
 const loadArtwork = async (state: KawarpState, instance: Kawarp, url: string): Promise<void> => {
@@ -282,7 +278,7 @@ const videoSourceOptions = (
   onError: error => {
     logger.error("Video ambient colors unavailable for this source:", error);
     state.failedVideoSrc = video.currentSrc;
-    if (state.videoSource === video) state.videoSource = null;
+    if (state.videoSource === video) stopFollowingVideo(state);
   },
 });
 
@@ -311,6 +307,7 @@ const findPlayableVideo = (): HTMLVideoElement | null => {
 const followVideo = (state: KawarpState, video: HTMLVideoElement, settings: GradientSettings): void => {
   const instance = state.instance;
   if (!instance) return;
+  if (state.videoSource) stopFollowingVideo(state);
   state.videoSource = video;
   try {
     instance.loadVideo(video, videoSourceOptions(state, video, settings));
@@ -322,10 +319,10 @@ const followVideo = (state: KawarpState, video: HTMLVideoElement, settings: Grad
   // The first frame imports synchronously, so a failure has already cleared videoSource.
   if (state.videoSource !== video) return;
   state.videoUnavailableSince = null;
+  state.samples = createVideoSamples(video, instance, () => canSampleForState(state) && !isAdPlaying());
   if (state.videoMode) return;
   state.videoMode = true;
   state.highlightLuminance = null;
-  state.brightnessSampledAt = 0;
   applyModeSettings(state);
   applyArtworkBrightness(state);
   logger.log("Following video", {
@@ -337,6 +334,8 @@ const followVideo = (state: KawarpState, video: HTMLVideoElement, settings: Grad
 };
 
 const stopFollowingVideo = (state: KawarpState): void => {
+  state.samples?.dispose();
+  state.samples = null;
   state.instance?.unloadVideo();
   state.videoSource = null;
 };
@@ -351,21 +350,10 @@ const leaveVideoMode = (state: KawarpState, location: string): void => {
 };
 
 const sampleVideoBrightness = (state: KawarpState, now: number): void => {
-  const instance = state.instance;
   const settings = state.lastSettings;
-  const video = state.videoSource;
-  if (!instance || !settings?.autoDimBrightArtwork || !video) return;
-  if (now - state.brightnessSampledAt < settings.videoBrightnessInterval) return;
-  // A paused frame only changes after a seek, so re-measure once it has settled.
-  if (video.seeking) return;
-  if (video.paused && state.highlightLuminance !== null && video.currentTime === state.brightnessSampledTime) return;
-  state.brightnessSampledAt = now;
-  state.brightnessSampledTime = video.currentTime;
-  void instance.sampleSource(settings.videoBrightnessSampleSize).then(pixels => {
-    if (!pixels || state.instance !== instance || !state.videoMode) return;
-    state.highlightLuminance = measureHighlightLuminance(
-      new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength)
-    );
+  if (!settings?.autoDimBrightArtwork) return;
+  state.samples?.dim(now, settings.videoBrightnessInterval, settings.videoBrightnessSampleSize, highlight => {
+    state.highlightLuminance = highlight;
     applyArtworkBrightness(state);
   });
 };
@@ -962,7 +950,7 @@ export const updateKawarpSettings = (
       state.instance.loadVideo(state.videoSource, videoSourceOptions(state, state.videoSource, settings));
     syncVideoSource(state, loc, settings.videoEnabled ? findPlayableVideo() : null, performance.now());
 
-    applyArtworkBrightness(state, SETTING_CHANGE_FILTER_TRANSITION_MS);
+    applyArtworkBrightness(state, SETTING_CHANGE_TRANSITION_MS);
   };
 
   if (location) {
