@@ -46,3 +46,56 @@ test("dims white to the strength target and leaves dark frames alone", () => {
   assert.ok(Math.abs(brightnessForHighlight(white, 0.3) - 0.76) < 1e-6);
   assert.equal(brightnessForHighlight(0.2, 0.3), 1);
 });
+
+const samplesSource = readFileSync(new URL("../contents/lib/videoSamples.ts", import.meta.url), "utf8");
+const { createVideoSamples } = await import(moduleUrl(samplesSource.replace("./artworkBrightness", moduleUrl(source))));
+
+function samplingFixture() {
+  const video = Object.assign(new EventTarget(), { currentTime: 1, currentSrc: "first", readyState: 4 });
+  const responses = [];
+  video.addEventListener("blyrics:video-colors:v1", event => responses.push(JSON.parse(event.detail)));
+  const reads = [];
+  const provider = createVideoSamples(
+    video,
+    {
+      sampleSource: () => new Promise(resolve => reads.push(resolve)),
+    },
+    () => true
+  );
+  const request = (id = "1") =>
+    !video.dispatchEvent(new CustomEvent("blyrics:video-palette:v1", { detail: id, cancelable: true }));
+  return { video, provider, reads, responses, request };
+}
+
+test("one read supplies both dimming and the requesting theme without exposing pixels", async () => {
+  const { provider, reads, request, responses } = samplingFixture();
+  let brightness;
+  provider.dim(0, 100, 32, value => {
+    brightness = value;
+  });
+  assert.equal(request(), true);
+  assert.equal(reads.length, 1);
+  reads[0](grayPixels([128, 128, 255]));
+  await new Promise(setImmediate);
+  assert.deepEqual(responses, [["1", 0x808080, 0xffffff, 0x808080, 1]]);
+  assert.equal(brightness, 1);
+  provider.dim(500, 100, 32, () => assert.fail("paused frame resampled"));
+  assert.equal(reads.length, 1);
+  provider.dispose();
+  assert.equal(request(), false);
+});
+
+test("ignore stale results across seeks, source changes and disposal", async () => {
+  for (const change of ["seek", "source", "dispose"]) {
+    const { provider, video, reads, request, responses } = samplingFixture();
+    assert.equal(request("bad"), false);
+    assert.equal(request(), true);
+    if (change === "seek") video.dispatchEvent(new Event("seeking"));
+    if (change === "source") video.currentSrc = "second";
+    if (change === "dispose") provider.dispose();
+    reads[0](grayPixels([255]));
+    await new Promise(setImmediate);
+    assert.deepEqual(responses, []);
+    provider.dispose();
+  }
+});

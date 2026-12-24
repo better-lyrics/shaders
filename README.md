@@ -195,3 +195,9 @@ GPL-3.0 License. See [LICENSE](LICENSE) for details.
 Built with [Kawarp](https://kawarp.boidu.dev), [Plasmo](https://www.plasmo.com/), and [artwork.boidu.dev](https://github.com/boidushya/artwork.boidu.dev).
 
 Thanks to [Drago](https://github.com/drago-oo) for letting us port the delicious bits of [Lucid](https://github.com/drago-oo/lucid-theme), their Better Lyrics theme, over to the browse pages.
+
+### Shared video colors
+
+When a Better Lyrics theme asks for video colors, the active Shaders background supplies three RGB swatches and highlight brightness from its smoothed video sample. Pausing leaves the palette unchanged until a seek. With automatic dimming disabled the background only reads pixels on request. The video element carries the versioned request and reply events between isolated content scripts. No extension permissions or settings are required.
+
+The pnpm patch backports Kawarp's output brightness control to 1.3.1. Keep it until the new core release includes `setBrightness`, then upgrade the dependency and remove the patch and its workspace entry together.

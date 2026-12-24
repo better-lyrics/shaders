@@ -1,0 +1,109 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index dc2677616e9f65fb3d49a4f94d64e16999fc54b9..893f7f79a306a04d586b644a0cf9b5165f75cd62 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -129,6 +129,7 @@ export declare class Kawarp {
+     set warpIntensity(value: number);
+     get blurPasses(): number;
+     set blurPasses(value: number);
++    setBrightness(gain: number, durationMs?: number): void;
+     get animationSpeed(): number;
+     set animationSpeed(value: number);
+     get transitionDuration(): number;
+diff --git a/dist/index.js b/dist/index.js
+index 3175246b69b8b411a1dca8292501281b71d90bd4..ed0bf8e3ab9816a6505be4a9feb48f13d511d1a7 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -164,6 +164,7 @@ const OUTPUT_SHADER = `
+   precision highp float;
+   uniform sampler2D u_texture;
+   uniform float u_saturation;
++  uniform float u_brightness;
+   uniform float u_dithering;
+   uniform float u_time;
+   uniform float u_scale;
+@@ -192,6 +193,11 @@ const OUTPUT_SHADER = `
+     highp vec2 pixelPos = floor(v_texCoord * u_resolution);
+     highp float noise = hash(vec3(pixelPos, floor(u_time * 60.0)));
+     color.rgb += (noise - 0.5) * u_dithering;
++    // Match CSS brightness on the saturated SDR result, without clipping
++    // high-precision output for callers that leave dimming disabled.
++    if (u_brightness < 1.0) {
++      color.rgb = clamp(color.rgb, 0.0, 1.0) * u_brightness;
++    }
+ 
+     gl_FragColor = color;
+   }
+@@ -275,6 +281,10 @@ export class Kawarp {
+     _blurPasses;
+     _animationSpeed;
+     _targetAnimationSpeed;
++    brightnessFrom = 1;
++    brightnessTarget = 1;
++    brightnessStart = 0;
++    brightnessDuration = 0;
+     _saturation;
+     _tintColor;
+     _tintIntensity;
+@@ -407,6 +417,7 @@ export class Kawarp {
+             },
+             output: {
+                 texture: gl.getUniformLocation(this.outputProgram, "u_texture"),
++                brightness: gl.getUniformLocation(this.outputProgram, "u_brightness"),
+                 saturation: gl.getUniformLocation(this.outputProgram, "u_saturation"),
+                 dithering: gl.getUniformLocation(this.outputProgram, "u_dithering"),
+                 time: gl.getUniformLocation(this.outputProgram, "u_time"),
+@@ -460,6 +471,32 @@ export class Kawarp {
+             }
+         }
+     }
++    /** Dim the final RGB output by a factor from 0 to 1. The source stays unchanged. */
++    setBrightness(gain, durationMs = 0) {
++        if (this.disposed || !Number.isFinite(gain))
++            return;
++        const target = Math.min(1, Math.max(0, gain));
++        const duration = this.isPlaying && Number.isFinite(durationMs)
++            ? Math.max(0, durationMs)
++            : 0;
++        if (target === this.brightnessTarget &&
++            (duration || !this.brightnessDuration))
++            return;
++        const now = performance.now();
++        this.brightnessFrom = this.brightnessAt(now);
++        this.brightnessTarget = target;
++        this.brightnessStart = now;
++        this.brightnessDuration = duration;
++        if (!this.isPlaying)
++            this.render(this.accumulatedTime, now);
++    }
++    brightnessAt(now) {
++        const elapsed = Math.max(0, now - this.brightnessStart);
++        if (elapsed >= this.brightnessDuration)
++            return this.brightnessTarget;
++        const mix = (1 - Math.cos((Math.PI * elapsed) / this.brightnessDuration)) / 2;
++        return (this.brightnessFrom + (this.brightnessTarget - this.brightnessFrom) * mix);
++    }
+     get animationSpeed() {
+         return this._targetAnimationSpeed;
+     }
+@@ -1187,6 +1224,12 @@ export class Kawarp {
+     }
+     stop() {
+         this.isPlaying = false;
++        if (this.brightnessDuration) {
++            const transitioning = performance.now() - this.brightnessStart < this.brightnessDuration;
++            this.brightnessDuration = 0;
++            if (transitioning && !this.disposed)
++                this.render(this.accumulatedTime);
++        }
+         if (this.animationId !== null) {
+             cancelAnimationFrame(this.animationId);
+             this.animationId = null;
+@@ -1314,6 +1357,7 @@ export class Kawarp {
+         gl.viewport(0, 0, width, height);
+         gl.bindTexture(gl.TEXTURE_2D, this.warpFBO.texture);
+         gl.uniform1i(this.uniforms.output.texture, 0);
++        gl.uniform1f(this.uniforms.output.brightness, this.brightnessAt(timestamp));
+         gl.uniform1f(this.uniforms.output.saturation, this._saturation);
+         gl.uniform1f(this.uniforms.output.dithering, this._dithering);
+         gl.uniform1f(this.uniforms.output.time, time);
